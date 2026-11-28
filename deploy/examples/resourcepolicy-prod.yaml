@@ -1,0 +1,21 @@
+apiVersion: policy.timtech4u.dev/v1alpha1
+kind: ResourcePolicy
+metadata:
+  name: prod-checkout-guardrails
+  namespace: production
+spec:
+  targetNamespace: production
+  matchLabels:
+    tier: payments
+  minReplicas: 3
+  mandatoryLabels:
+    platform.timtech4u.dev/managed-by: kubeguard
+    cost-center: core-infra
+  containerOverrides:
+    app:
+      requests:
+        cpu: "500m"
+        memory: "512Mi"
+      limits:
+        cpu: "1000m"
+        memory: "1Gi"

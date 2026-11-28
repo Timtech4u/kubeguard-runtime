@@ -1,0 +1,38 @@
+name: CI & Drift Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1-5"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  go-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - run: go vet ./...
+      - run: go test -v -race -cover ./...
+
+  terraform-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Check Terraform Formatting
+        run: terraform fmt -check -recursive infra/
+      - name: Validate Modules (Offline Syntax Check)
+        run: |
+          for dir in infra/envs/staging infra/envs/prod; do
+            echo "Validating $dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done

@@ -1,0 +1,24 @@
+# Binaries
+/manager
+/kubeguard-manager
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Terraform local caches & state
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/
