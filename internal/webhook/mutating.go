@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/Timtech4u/kubeguard-runtime/api/v1alpha1"
+	"github.com/Timtech4u/kubeguard-runtime/internal/quantity"
 )
 
 // AdmissionReview mirrors admission.k8s.io/v1 AdmissionReview.
@@ -120,6 +122,15 @@ func (s *PolicyStore) Upsert(p *v1alpha1.ResourcePolicy) {
 	s.policies = append(s.policies, p)
 }
 
+// ReplaceAll atomically swaps the in-memory ResourcePolicy snapshot synced from the API server.
+func (s *PolicyStore) ReplaceAll(policies []*v1alpha1.ResourcePolicy) {
+	cp := make([]*v1alpha1.ResourcePolicy, len(policies))
+	copy(cp, policies)
+	s.mu.Lock()
+	s.policies = cp
+	s.mu.Unlock()
+}
+
 // MutatingHandler intercepts Kubernetes Deployment admission requests and injects
 // persistent overrides via RFC 6902 JSONPatch.
 type MutatingHandler struct {
@@ -203,6 +214,21 @@ func BuildDeploymentPatches(deploy *Deployment, namespace string, policies []*v1
 	var ops []JSONPatchOp
 	labelsCreated := deploy.Metadata.Labels != nil
 	tplLabelsCreated := deploy.Spec.Template.Metadata.Labels != nil
+	replicasSet := deploy.Spec.Replicas != nil
+	currentReplicas := int32(1)
+	if deploy.Spec.Replicas != nil {
+		currentReplicas = *deploy.Spec.Replicas
+	}
+
+	n := len(deploy.Spec.Template.Spec.Containers)
+	resCreated := make([]bool, n)
+	reqCreated := make([]bool, n)
+	limCreated := make([]bool, n)
+	for i, c := range deploy.Spec.Template.Spec.Containers {
+		reqCreated[i] = c.Resources.Requests != nil
+		limCreated[i] = c.Resources.Limits != nil
+		resCreated[i] = reqCreated[i] || limCreated[i]
+	}
 
 	for _, pol := range policies {
 		if !pol.Matches(namespace, deploy.Metadata.Labels) {
@@ -210,40 +236,43 @@ func BuildDeploymentPatches(deploy *Deployment, namespace string, policies []*v1
 		}
 
 		// 1. Enforce minimum replica floor.
-		if pol.Spec.MinReplicas != nil {
-			cur := int32(1)
-			if deploy.Spec.Replicas != nil {
-				cur = *deploy.Spec.Replicas
+		if pol.Spec.MinReplicas != nil && currentReplicas < *pol.Spec.MinReplicas {
+			op := "replace"
+			if !replicasSet {
+				op = "add"
+				replicasSet = true
 			}
-			if cur < *pol.Spec.MinReplicas {
-				op := "replace"
-				if deploy.Spec.Replicas == nil {
-					op = "add"
-				}
-				ops = append(ops, JSONPatchOp{
-					Op:    op,
-					Path:  "/spec/replicas",
-					Value: *pol.Spec.MinReplicas,
-				})
-			}
+			currentReplicas = *pol.Spec.MinReplicas
+			ops = append(ops, JSONPatchOp{
+				Op:    op,
+				Path:  "/spec/replicas",
+				Value: currentReplicas,
+			})
 		}
 
-		// 2. Enforce mandatory labels without clobbering existing user labels.
+		// 2. Enforce mandatory labels deterministically without clobbering existing user labels.
 		if len(pol.Spec.MandatoryLabels) > 0 {
-			if !labelsCreated {
-				ops = append(ops, JSONPatchOp{Op: "add", Path: "/metadata/labels", Value: map[string]string{}})
-				labelsCreated = true
+			keys := make([]string, 0, len(pol.Spec.MandatoryLabels))
+			for k := range pol.Spec.MandatoryLabels {
+				keys = append(keys, k)
 			}
-			if !tplLabelsCreated {
-				ops = append(ops, JSONPatchOp{Op: "add", Path: "/spec/template/metadata/labels", Value: map[string]string{}})
-				tplLabelsCreated = true
-			}
-			for k, v := range pol.Spec.MandatoryLabels {
+			sort.Strings(keys)
+
+			for _, k := range keys {
+				v := pol.Spec.MandatoryLabels[k]
 				esc := escapeJSONPointer(k)
 				if deploy.Metadata.Labels[k] != v {
+					if !labelsCreated {
+						ops = append(ops, JSONPatchOp{Op: "add", Path: "/metadata/labels", Value: map[string]string{}})
+						labelsCreated = true
+					}
 					ops = append(ops, JSONPatchOp{Op: "add", Path: "/metadata/labels/" + esc, Value: v})
 				}
 				if deploy.Spec.Template.Metadata.Labels[k] != v {
+					if !tplLabelsCreated {
+						ops = append(ops, JSONPatchOp{Op: "add", Path: "/spec/template/metadata/labels", Value: map[string]string{}})
+						tplLabelsCreated = true
+					}
 					ops = append(ops, JSONPatchOp{Op: "add", Path: "/spec/template/metadata/labels/" + esc, Value: v})
 				}
 			}
@@ -260,28 +289,39 @@ func BuildDeploymentPatches(deploy *Deployment, namespace string, policies []*v1
 			}
 
 			base := fmt.Sprintf("/spec/template/spec/containers/%d/resources", idx)
-			if c.Resources.Requests == nil && c.Resources.Limits == nil {
-				ops = append(ops, JSONPatchOp{Op: "add", Path: base, Value: map[string]any{}})
+			needReqCPU := override.Requests.CPU != "" && !quantity.Equal(c.Resources.Requests["cpu"], override.Requests.CPU)
+			needReqMem := override.Requests.Memory != "" && !quantity.Equal(c.Resources.Requests["memory"], override.Requests.Memory)
+			needLimCPU := override.Limits.CPU != "" && !quantity.Equal(c.Resources.Limits["cpu"], override.Limits.CPU)
+			needLimMem := override.Limits.Memory != "" && !quantity.Equal(c.Resources.Limits["memory"], override.Limits.Memory)
+
+			if !needReqCPU && !needReqMem && !needLimCPU && !needLimMem {
+				continue
 			}
-			if override.Requests.CPU != "" || override.Requests.Memory != "" {
-				if c.Resources.Requests == nil {
+			if !resCreated[idx] {
+				ops = append(ops, JSONPatchOp{Op: "add", Path: base, Value: map[string]any{}})
+				resCreated[idx] = true
+			}
+			if needReqCPU || needReqMem {
+				if !reqCreated[idx] {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/requests", Value: map[string]string{}})
+					reqCreated[idx] = true
 				}
-				if override.Requests.CPU != "" && c.Resources.Requests["cpu"] != override.Requests.CPU {
+				if needReqCPU {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/requests/cpu", Value: override.Requests.CPU})
 				}
-				if override.Requests.Memory != "" && c.Resources.Requests["memory"] != override.Requests.Memory {
+				if needReqMem {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/requests/memory", Value: override.Requests.Memory})
 				}
 			}
-			if override.Limits.CPU != "" || override.Limits.Memory != "" {
-				if c.Resources.Limits == nil {
+			if needLimCPU || needLimMem {
+				if !limCreated[idx] {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/limits", Value: map[string]string{}})
+					limCreated[idx] = true
 				}
-				if override.Limits.CPU != "" && c.Resources.Limits["cpu"] != override.Limits.CPU {
+				if needLimCPU {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/limits/cpu", Value: override.Limits.CPU})
 				}
-				if override.Limits.Memory != "" && c.Resources.Limits["memory"] != override.Limits.Memory {
+				if needLimMem {
 					ops = append(ops, JSONPatchOp{Op: "add", Path: base + "/limits/memory", Value: override.Limits.Memory})
 				}
 			}

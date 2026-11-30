@@ -18,6 +18,19 @@ spec:
       storage: true
       subresources:
         status: {}
+      additionalPrinterColumns:
+        - name: TargetNS
+          type: string
+          jsonPath: .spec.targetNamespace
+        - name: MinReplicas
+          type: integer
+          jsonPath: .spec.minReplicas
+        - name: Enforced
+          type: integer
+          jsonPath: .status.enforcedWorkloads
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
       schema:
         openAPIV3Schema:
           type: object

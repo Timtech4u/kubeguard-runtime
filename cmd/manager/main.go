@@ -14,6 +14,7 @@ import (
 
 	"github.com/Timtech4u/kubeguard-runtime/api/v1alpha1"
 	"github.com/Timtech4u/kubeguard-runtime/internal/controller"
+	"github.com/Timtech4u/kubeguard-runtime/internal/kubeclient"
 	"github.com/Timtech4u/kubeguard-runtime/internal/webhook"
 )
 
@@ -22,6 +23,8 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "Path to TLS certificate (optional for local HTTP dev)")
 	tlsKey := flag.String("tls-key", "", "Path to TLS key (optional for local HTTP dev)")
 	policyFile := flag.String("policy-file", "", "Optional JSON file containing initial ResourcePolicies")
+	inCluster := flag.Bool("in-cluster", false, "Sync ResourcePolicies and reconcile Deployments against the live Kubernetes API")
+	syncInterval := flag.Duration("sync-interval", 5*time.Second, "Controller sync & drift-reconciliation interval")
 	flag.Parse()
 
 	store := webhook.NewPolicyStore()
@@ -40,11 +43,43 @@ func main() {
 		log.Printf("loaded %d ResourcePolicies from %s", len(pols), *policyFile)
 	}
 
+	var kclient *kubeclient.Client
+	if *inCluster {
+		var err error
+		kclient, err = kubeclient.NewInCluster()
+		if err != nil {
+			log.Fatalf("initialize in-cluster Kubernetes client: %v", err)
+		}
+		log.Printf("connected to Kubernetes API at %s", kclient.BaseURL)
+	} else if apiURL := os.Getenv("KUBE_API_URL"); apiURL != "" {
+		kclient = &kubeclient.Client{
+			BaseURL:     apiURL,
+			BearerToken: os.Getenv("KUBE_BEARER_TOKEN"),
+			HTTPClient:  &http.Client{Timeout: 15 * time.Second},
+		}
+		log.Printf("connected to Kubernetes API via KUBE_API_URL=%s", apiURL)
+	}
+
+	applyClient := &controller.ApplyPatchClient{
+		BaseURL:     os.Getenv("KUBE_API_URL"),
+		BearerToken: os.Getenv("KUBE_BEARER_TOKEN"),
+	}
+	if kclient != nil {
+		applyClient = &controller.ApplyPatchClient{
+			BaseURL:     kclient.BaseURL,
+			BearerToken: kclient.BearerToken,
+			HTTPClient:  kclient.HTTPClient,
+		}
+	}
+
 	handler := webhook.NewMutatingHandler(store)
-	reconciler := &controller.Reconciler{
-		Client: &controller.ApplyPatchClient{
-			BaseURL: os.Getenv("KUBE_API_URL"),
-		},
+	reconciler := &controller.Reconciler{Client: applyClient}
+
+	loopCtx, cancelLoop := context.WithCancel(context.Background())
+	defer cancelLoop()
+
+	if kclient != nil {
+		go runControllerLoop(loopCtx, kclient, store, reconciler, *syncInterval)
 	}
 
 	mux := http.NewServeMux()
@@ -63,6 +98,7 @@ func main() {
 		fmt.Fprintf(w, "# TYPE kubeguard_mutations_total counter\nkubeguard_mutations_total %d\n", handler.MutationsTotal.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_reconciliations_total counter\nkubeguard_reconciliations_total %d\n", reconciler.ReconciliationsTotal.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_drift_corrections_total counter\nkubeguard_drift_corrections_total %d\n", reconciler.DriftCorrections.Load())
+		fmt.Fprintf(w, "# TYPE kubeguard_active_policies gauge\nkubeguard_active_policies %d\n", len(store.List()))
 	})
 
 	srv := &http.Server{
@@ -88,11 +124,80 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
-	log.Println("received shutdown signal; draining active admission requests...")
+	log.Println("received shutdown signal; stopping controller loop and draining active admission requests...")
+	cancelLoop()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Fatalf("graceful shutdown error: %v", err)
 	}
 	log.Println("kubeguard-runtime exited cleanly")
+}
+
+func runControllerLoop(ctx context.Context, kc *kubeclient.Client, store *webhook.PolicyStore, rec *controller.Reconciler, interval time.Duration) {
+	syncOnce := func() {
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		pols, err := kc.ListResourcePolicies(reqCtx)
+		if err != nil {
+			log.Printf("sync policies error: %v", err)
+			return
+		}
+		store.ReplaceAll(pols)
+
+		if len(pols) == 0 {
+			return
+		}
+
+		deploys, err := kc.ListDeployments(reqCtx)
+		if err != nil {
+			log.Printf("list deployments error: %v", err)
+			return
+		}
+
+		now := time.Now().UTC()
+		for _, pol := range pols {
+			matched := 0
+			for _, d := range deploys {
+				if d.Metadata.Namespace == "kube-system" || d.Metadata.Namespace == "kubeguard-system" {
+					continue
+				}
+				if !pol.Matches(d.Metadata.Namespace, d.Metadata.Labels) {
+					continue
+				}
+				matched++
+				applied, err := rec.ReconcileDeployment(reqCtx, d, pol)
+				if err != nil {
+					log.Printf("reconcile %s/%s against policy %s/%s failed: %v",
+						d.Metadata.Namespace, d.Metadata.Name, pol.Metadata.Namespace, pol.Metadata.Name, err)
+					continue
+				}
+				if applied {
+					log.Printf("SSA drift correction applied to %s/%s by policy %s/%s",
+						d.Metadata.Namespace, d.Metadata.Name, pol.Metadata.Namespace, pol.Metadata.Name)
+				}
+			}
+			if pol.Metadata.Namespace != "" && pol.Metadata.Name != "" {
+				if err := kc.PatchResourcePolicyStatus(reqCtx, pol.Metadata.Namespace, pol.Metadata.Name, v1alpha1.ResourcePolicyStatus{
+					EnforcedWorkloads: matched,
+					LastReconciledAt:  now,
+				}); err != nil {
+					log.Printf("update status for policy %s/%s failed: %v", pol.Metadata.Namespace, pol.Metadata.Name, err)
+				}
+			}
+		}
+	}
+
+	syncOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncOnce()
+		}
+	}
 }

@@ -19,6 +19,9 @@ rules:
   - apiGroups: ["policy.timtech4u.dev"]
     resources: ["resourcepolicies"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy.timtech4u.dev"]
+    resources: ["resourcepolicies/status"]
+    verbs: ["get", "patch", "update"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "patch"]
@@ -61,10 +64,13 @@ spec:
       containers:
         - name: manager
           image: ghcr.io/timtech4u/kubeguard-runtime:v0.1.0
+          imagePullPolicy: IfNotPresent
           args:
             - --addr=:8443
             - --tls-cert=/certs/tls.crt
             - --tls-key=/certs/tls.key
+            - --in-cluster
+            - --sync-interval=5s
           ports:
             - name: https
               containerPort: 8443

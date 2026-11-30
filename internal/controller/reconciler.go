@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Timtech4u/kubeguard-runtime/api/v1alpha1"
+	"github.com/Timtech4u/kubeguard-runtime/internal/quantity"
 	"github.com/Timtech4u/kubeguard-runtime/internal/webhook"
 )
 
@@ -71,16 +72,16 @@ func BuildSSAPayload(deploy *webhook.Deployment, pol *v1alpha1.ResourcePolicy) (
 		reqs := map[string]string{}
 		lims := map[string]string{}
 
-		if override.Requests.CPU != "" && c.Resources.Requests["cpu"] != override.Requests.CPU {
+		if override.Requests.CPU != "" && !quantity.Equal(c.Resources.Requests["cpu"], override.Requests.CPU) {
 			reqs["cpu"] = override.Requests.CPU
 		}
-		if override.Requests.Memory != "" && c.Resources.Requests["memory"] != override.Requests.Memory {
+		if override.Requests.Memory != "" && !quantity.Equal(c.Resources.Requests["memory"], override.Requests.Memory) {
 			reqs["memory"] = override.Requests.Memory
 		}
-		if override.Limits.CPU != "" && c.Resources.Limits["cpu"] != override.Limits.CPU {
+		if override.Limits.CPU != "" && !quantity.Equal(c.Resources.Limits["cpu"], override.Limits.CPU) {
 			lims["cpu"] = override.Limits.CPU
 		}
-		if override.Limits.Memory != "" && c.Resources.Limits["memory"] != override.Limits.Memory {
+		if override.Limits.Memory != "" && !quantity.Equal(c.Resources.Limits["memory"], override.Limits.Memory) {
 			lims["memory"] = override.Limits.Memory
 		}
 
