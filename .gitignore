@@ -4,7 +4,13 @@
 *.exe
 *.test
 *.out
+*.bin
 coverage.txt
+
+# Cloudflare demo build/runtime artifacts
+cloudflare-demo/node_modules/
+cloudflare-demo/.wrangler/
+cloudflare-demo/dist/
 
 # Terraform local caches & state
 **/.terraform/

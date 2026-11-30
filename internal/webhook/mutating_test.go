@@ -184,7 +184,7 @@ func TestServerSideApplyReconcilerPreservesUserFields(t *testing.T) {
 	if capturedQuery != "fieldManager=kubeguard-controller&force=true" {
 		t.Errorf("unexpected SSA query: %s", capturedQuery)
 	}
-	if capturedCT != "application/apply-patch+json" {
+	if capturedCT != "application/apply-patch+yaml" {
 		t.Errorf("unexpected Content-Type: %s", capturedCT)
 	}
 

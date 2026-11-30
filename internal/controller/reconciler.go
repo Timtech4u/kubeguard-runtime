@@ -173,7 +173,8 @@ func (r *Reconciler) ReconcileDeployment(ctx context.Context, deploy *webhook.De
 	if err != nil {
 		return false, fmt.Errorf("build SSA request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/apply-patch+json")
+	// Kubernetes Server-Side Apply requires application/apply-patch+yaml (JSON is valid YAML 1.2).
+	req.Header.Set("Content-Type", "application/apply-patch+yaml")
 	if r.Client.BearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+r.Client.BearerToken)
 	}

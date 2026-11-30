@@ -123,8 +123,8 @@ func TestReconcileDeploymentAppliesForcedSSAAndHandlesErrors(t *testing.T) {
 	if !applied {
 		t.Fatalf("expected drift correction to be applied")
 	}
-	if receivedCT != "application/apply-patch+json" {
-		t.Fatalf("Content-Type = %q, want application/apply-patch+json", receivedCT)
+	if receivedCT != "application/apply-patch+yaml" {
+		t.Fatalf("Content-Type = %q, want application/apply-patch+yaml", receivedCT)
 	}
 	if receivedFM != FieldManager || receivedForce != "true" {
 		t.Fatalf("fieldManager=%q force=%q, want %q and true", receivedFM, receivedForce, FieldManager)
