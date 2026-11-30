@@ -117,6 +117,7 @@ func main() {
 	}
 
 	handler := webhook.NewMutatingHandler(store)
+	validator := webhook.NewValidatingHandler(store)
 	reconciler := &controller.Reconciler{Client: applyClient}
 
 	loopCtx, cancelLoop := context.WithCancel(context.Background())
@@ -130,6 +131,8 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		fmt.Fprintf(w, "# TYPE kubeguard_admissions_total counter\nkubeguard_admissions_total %d\n", handler.AdmissionsTotal.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_mutations_total counter\nkubeguard_mutations_total %d\n", handler.MutationsTotal.Load())
+		fmt.Fprintf(w, "# TYPE kubeguard_validations_total counter\nkubeguard_validations_total %d\n", validator.ValidationsTotal.Load())
+		fmt.Fprintf(w, "# TYPE kubeguard_validation_denials_total counter\nkubeguard_validation_denials_total %d\n", validator.ValidationDenialsTotal.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_reconciliations_total counter\nkubeguard_reconciliations_total %d\n", reconciler.ReconciliationsTotal.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_drift_corrections_total counter\nkubeguard_drift_corrections_total %d\n", reconciler.DriftCorrections.Load())
 		fmt.Fprintf(w, "# TYPE kubeguard_active_policies gauge\nkubeguard_active_policies %d\n", len(store.List()))
@@ -137,6 +140,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mutate", handler)
+	mux.Handle("/validate", validator)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
