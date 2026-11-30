@@ -1,7 +1,7 @@
 terraform {
   required_version = ">= 1.10.0"
 
-  # Isolated remote state per environment — never share state across dev/staging/prod.
+  # Isolated remote state per environment: never share state across dev/staging/prod.
   # backend "gcs" {
   #   bucket = "kubeguard-tfstate-prod"
   #   prefix = "platform/prod"
